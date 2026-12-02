@@ -148,6 +148,14 @@ rejected promise, and `send()` and `sendRequest()` throw it. Where Guzzle PSR-7
 3.x rejected the URI as well, Guzzle 8 threw its `\InvalidArgumentException`
 from all three, which also stopped a `Pool`; it is now the previous exception.
 
+#### Case-Variant Framing Headers in the Stream Handler
+
+The stream handler rejects a request when transport framing leaves a
+case-variant `Transfer-Encoding` field behind or when case-variant
+`Content-Length` fields disagree. Some PSR-7 implementations can retain those
+separate keys, which otherwise produces conflicting framing on the wire.
+Equal `Content-Length` values remain accepted.
+
 #### Removed Utils Helper APIs
 
 The deprecated `Utils::defaultUserAgent()`, `Utils::headersFromLines()`,

@@ -238,9 +238,12 @@ final class StreamHandler
 
         try {
             self::assertRequestUriSupported($request, $options);
+            self::assertFramingHeadersConsistent($request, $framing->contentLength);
             $body = $framing->materialize();
             if ($framing->contentLength === null && ($body !== '' || \in_array($request->getMethod(), ['PUT', 'POST'], true))) {
-                $request = $request->withHeader('Content-Length', (string) \strlen($body));
+                $contentLength = \strlen($body);
+                $request = $request->withHeader('Content-Length', (string) $contentLength);
+                self::assertFramingHeadersConsistent($request, $contentLength);
             }
 
             $deadline = null;
@@ -1398,6 +1401,43 @@ final class StreamHandler
     {
         if ($this->transportSharingRequired()) {
             throw new InvalidArgumentException('The "transport_sharing" option requires stream handler TLS session sharing, but '.$reason);
+        }
+    }
+
+    /**
+     * Rejects framing keys left beside the key a case-sensitive PSR-7
+     * implementation rewrote. Equal Content-Length values remain accepted.
+     *
+     * @throws RequestException
+     */
+    private static function assertFramingHeadersConsistent(
+        #[\SensitiveParameter]
+        RequestInterface $request,
+        ?int $contentLength
+    ): void {
+        foreach ($request->getHeaders() as $name => $values) {
+            if (Psr7\Utils::caselessEquals((string) $name, 'Transfer-Encoding')) {
+                throw new RequestException('The request must not contain a Transfer-Encoding header field after transport framing is selected.', $request);
+            }
+
+            if (!Psr7\Utils::caselessEquals((string) $name, 'Content-Length')) {
+                continue;
+            }
+
+            $strings = [];
+            foreach ($values as $value) {
+                $strings[] = (string) $value;
+            }
+
+            try {
+                $value = HeaderProcessor::parseContentLength($strings);
+            } catch (\RuntimeException $e) {
+                throw new RequestException('Invalid Content-Length request header: '.$e->getMessage(), $request, 0, $e);
+            }
+
+            if ($contentLength === null || $value !== (string) $contentLength) {
+                throw new RequestException('The request must not contain conflicting Content-Length header fields.', $request);
+            }
         }
     }
 

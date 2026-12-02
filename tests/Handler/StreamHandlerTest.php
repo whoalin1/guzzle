@@ -293,6 +293,64 @@ class StreamHandlerTest extends TestCase
         yield 'value with nul' => ['X-Foo', "bar\0baz"];
     }
 
+    public function testDoesNotTransferConflictingCaseVariantContentLengths(): void
+    {
+        Server::flush();
+        Server::enqueue([new Response(200)]);
+
+        $handler = new StreamHandler();
+        $request = self::requestWithFirstMatchCaseVariantHeaders([
+            'content-length' => ['5'],
+            'Content-Length' => ['3'],
+        ], 'hello');
+
+        try {
+            $handler($request, [])->wait();
+            self::fail('An exception was not thrown');
+        } catch (RequestException $e) {
+            self::assertSame('The request must not contain conflicting Content-Length header fields.', $e->getMessage());
+        }
+
+        self::assertSame([], Server::received());
+    }
+
+    public function testDoesNotTransferACaseVariantTransferEncodingLeftAfterFraming(): void
+    {
+        Server::flush();
+        Server::enqueue([new Response(200)]);
+
+        $handler = new StreamHandler();
+        $request = self::requestWithFirstMatchCaseVariantHeaders([
+            'transfer-encoding' => ['chunked'],
+            'Transfer-Encoding' => ['chunked'],
+        ], 'hello');
+
+        try {
+            $handler($request, [])->wait();
+            self::fail('An exception was not thrown');
+        } catch (RequestException $e) {
+            self::assertSame('The request must not contain a Transfer-Encoding header field after transport framing is selected.', $e->getMessage());
+        }
+
+        self::assertSame([], Server::received());
+    }
+
+    public function testAcceptsEqualCaseVariantContentLengths(): void
+    {
+        $request = self::requestWithFirstMatchCaseVariantHeaders([
+            'content-length' => ['5'],
+            'Content-Length' => ['5'],
+        ], 'hello')->withHeader('Content-Length', '5');
+
+        $method = new \ReflectionMethod(StreamHandler::class, 'assertFramingHeadersConsistent');
+        if (\PHP_VERSION_ID < 80100) {
+            $method->setAccessible(true);
+        }
+
+        $method->invoke(null, $request, 5);
+        self::assertTrue(true);
+    }
+
     /**
      * @dataProvider invalidHeaderNameProvider
      */
@@ -6807,6 +6865,102 @@ class StreamHandlerTest extends TestCase
                 $new->protocolVersion = $version;
 
                 return $new;
+            }
+        };
+    }
+
+    /**
+     * Returns a request whose header methods act only on the first
+     * case-insensitive key match, as some third-party PSR-7 implementations do.
+     *
+     * @param array<string, string[]> $headers
+     */
+    private static function requestWithFirstMatchCaseVariantHeaders(array $headers, string $body): RequestInterface
+    {
+        return new class($headers, $body) extends Request {
+            /** @var array<string, string[]> */
+            private array $caseVariantHeaders;
+
+            /** @param array<string, string[]> $headers */
+            public function __construct(array $headers, string $body)
+            {
+                parent::__construct('POST', Server::$url, [], $body);
+                $this->caseVariantHeaders = $headers;
+            }
+
+            public function getHeaders(): array
+            {
+                return $this->caseVariantHeaders;
+            }
+
+            public function hasHeader(string $name): bool
+            {
+                return $this->firstMatchingHeaderKey($name) !== null;
+            }
+
+            public function getHeader(string $name): array
+            {
+                $key = $this->firstMatchingHeaderKey($name);
+
+                return $key === null ? [] : $this->caseVariantHeaders[$key];
+            }
+
+            public function getHeaderLine(string $name): string
+            {
+                return \implode(', ', $this->getHeader($name));
+            }
+
+            public function withHeader(string $name, $value): MessageInterface
+            {
+                $new = clone $this;
+                $key = $new->firstMatchingHeaderKey($name);
+                if ($key !== null) {
+                    unset($new->caseVariantHeaders[$key]);
+                    $name = $key;
+                }
+                $new->caseVariantHeaders[$name] = \array_values((array) $value);
+
+                return $new;
+            }
+
+            public function withAddedHeader(string $name, $value): MessageInterface
+            {
+                $new = clone $this;
+                $key = $new->firstMatchingHeaderKey($name);
+                if ($key === null) {
+                    $new->caseVariantHeaders[$name] = [];
+                    $key = $name;
+                }
+                $new->caseVariantHeaders[$key] = \array_merge(
+                    $new->caseVariantHeaders[$key],
+                    \array_values((array) $value)
+                );
+
+                return $new;
+            }
+
+            public function withoutHeader(string $name): MessageInterface
+            {
+                $key = $this->firstMatchingHeaderKey($name);
+                if ($key === null) {
+                    return $this;
+                }
+
+                $new = clone $this;
+                unset($new->caseVariantHeaders[$key]);
+
+                return $new;
+            }
+
+            private function firstMatchingHeaderKey(string $name): ?string
+            {
+                foreach ($this->caseVariantHeaders as $key => $_) {
+                    if (Psr7\Utils::caselessEquals((string) $key, $name)) {
+                        return (string) $key;
+                    }
+                }
+
+                return null;
             }
         };
     }
